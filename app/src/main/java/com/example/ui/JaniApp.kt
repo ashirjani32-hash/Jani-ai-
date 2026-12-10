@@ -53,9 +53,7 @@ import androidx.navigation.compose.rememberNavController
 import com.example.R
 import com.example.auth.AuthScreen
 import com.example.auth.attemptAutoSignIn
-import com.example.brain.GeminiBrainService
-import com.example.features.ImageAiService
-import com.example.memory.MemoryRepository
+import com.example.runtime.JaniAssistantRuntime
 import com.example.ui.components.HolographicBackground
 import com.example.ui.screens.CoreScreen
 import com.example.ui.screens.MemoryScreen
@@ -66,11 +64,10 @@ import com.example.ui.theme.HoloGlass
 import com.example.ui.theme.HoloObsidian
 import com.example.viewmodel.JaniViewModel
 import com.example.viewmodel.VisionLabViewModel
-import com.example.voice.VoiceManager
+import com.example.voice.JaniAlwaysOnService
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.delay
 
 const val ROUTE_CORE = "core"
@@ -132,7 +129,12 @@ fun AppNavigation() {
         key(uid) {
             JaniDashboard(
                 currentUserId = uid,
-                onSignedOut = { currentUser = Firebase.auth.currentUser }
+                onSignedOut = {
+                    val runtime = JaniAssistantRuntime.get(context)
+                    JaniAlwaysOnService.stop(context)
+                    runtime.stopContinuousVoice()
+                    currentUser = Firebase.auth.currentUser
+                }
             )
         }
     }
@@ -145,16 +147,13 @@ private fun JaniDashboard(
 ) {
     val context = LocalContext.current
     val appContext = context.applicationContext
+    val runtime = remember(appContext) { JaniAssistantRuntime.get(appContext) }
 
     val janiViewModel: JaniViewModel = viewModel(
         key = currentUserId,
-        factory = remember(currentUserId) {
-            val databaseId = appContext.getString(R.string.firestore_database_id)
-            val db = FirebaseFirestore.getInstance(databaseId)
+        factory = remember(currentUserId, runtime) {
             JaniViewModel.provideFactory(
-                repository = MemoryRepository(db),
-                brainService = GeminiBrainService(),
-                voiceManager = VoiceManager(appContext),
+                runtime = runtime,
                 currentUserId = currentUserId
             )
         }
@@ -162,8 +161,8 @@ private fun JaniDashboard(
 
     val visionViewModel: VisionLabViewModel = viewModel(
         key = "vision_$currentUserId",
-        factory = remember(currentUserId) {
-            VisionLabViewModel.provideFactory(ImageAiService())
+        factory = remember(currentUserId, runtime) {
+            VisionLabViewModel.provideFactory(runtime.imageAiService)
         }
     )
 

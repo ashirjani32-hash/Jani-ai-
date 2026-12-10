@@ -35,4 +35,8 @@
     <string name="vision_analyze_btn">Analyze with Jani</string>
     <string name="systems_title">SYSTEMS &amp; COMMANDS</string>
     <string name="systems_sign_out">Sign Out</string>
+    <string name="always_on_notif_channel">Jani Always-On Voice</string>
+    <string name="always_on_notif_title">Jani AI • Always Listening</string>
+    <string name="always_on_notif_text">Listening silently in background (even when screen is off). Tap Stop to disable.</string>
+    <string name="always_on_notif_stop">Stop Jani</string>
 </resources>

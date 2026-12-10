@@ -5,6 +5,7 @@ import com.example.memory.ChatMessageEntry
 import com.example.memory.JaniLanguage
 import com.example.memory.MemoryCategory
 import com.example.memory.MemoryEntry
+import com.example.security.JaniPreferencesStore
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -35,7 +36,10 @@ data class BrainTurnAnalysis(
     val commandArg: String?
 )
 
-class GeminiBrainService {
+class GeminiBrainService(
+    private val preferencesStore: JaniPreferencesStore,
+    private val directApiClient: DirectGeminiApiClient
+) {
 
     companion object {
         private const val TAG = "GeminiBrainService"
@@ -193,6 +197,20 @@ class GeminiBrainService {
             4. Keep spoken-friendly replies clear, warm, concise, and helpful.
         """.trimIndent()
 
+        val customApiKey = preferencesStore.getFreeGeminiApiKey()
+        if (customApiKey.isNotBlank()) {
+            val historyPairs = recentHistory.takeLast(8).map { it.role to it.text }
+            directApiClient.streamChat(
+                apiKey = customApiKey,
+                systemInstruction = systemInstruction,
+                historyPairs = historyPairs,
+                userMessage = userMessage
+            ).collect { partial ->
+                emit(partial)
+            }
+            return@flow
+        }
+
         val historyContents = recentHistory.takeLast(8).map { entry ->
             content(role = if (entry.role == "assistant") "model" else "user") {
                 text(entry.text)
@@ -240,23 +258,27 @@ class GeminiBrainService {
                 Analyze this user message sent to JANI AI assistant:
                 "$userMessage"
 
-                1. Detect language: EN, UR (Urdu or Roman Urdu), or HI (Hindi or Hinglish).
-                2. Decide if this contains a durable personal fact, preference, goal, task, or explicit "remember / yaad rakhna" request worth saving permanently. Do not save transient greetings or generic questions.
-                3. Detect if the user wants a supported Android device command:
-                   - WEB_SEARCH (commandArg = search query)
-                   - SET_TIMER (commandArg = duration in seconds as integer string, e.g. "300")
-                   - DIAL_NUMBER (commandArg = phone number digits if provided, else "")
-                   - COMPOSE_EMAIL (commandArg = subject line)
-                   - OPEN_SETTINGS (commandArg = "")
-                   - NONE (commandArg = "")
+                Return a JSON object with exact keys:
+                - "detectedLanguage": "EN", "UR", or "HI"
+                - "shouldSaveMemory": boolean (true only if user shared a durable personal fact, preference, goal, task, or explicitly asked to remember something)
+                - "memoryCategory": "FACT", "PREFERENCE", "GOAL", "TASK", or "NOTE"
+                - "memoryTitle": short 2 to 6 word title (or "")
+                - "memoryContent": concise self-contained sentence (or "")
+                - "commandType": "NONE", "WEB_SEARCH", "SET_TIMER", "DIAL_NUMBER", "COMPOSE_EMAIL", or "OPEN_SETTINGS"
+                - "commandArg": query, timer seconds as integer string e.g. "300", digits, email subject, or ""
             """.trimIndent()
 
-            val rawJson = runWithFallback(primaryAnalyzerModel, fallbackAnalyzerModel) { model ->
-                val buffer = StringBuilder()
-                model.generateContentStream(prompt).collect { chunk ->
-                    buffer.append(chunk.text.orEmpty())
+            val customApiKey = preferencesStore.getFreeGeminiApiKey()
+            val rawJson = if (customApiKey.isNotBlank()) {
+                directApiClient.generateStructuredJson(customApiKey, prompt)
+            } else {
+                runWithFallback(primaryAnalyzerModel, fallbackAnalyzerModel) { model ->
+                    val buffer = StringBuilder()
+                    model.generateContentStream(prompt).collect { chunk ->
+                        buffer.append(chunk.text.orEmpty())
+                    }
+                    buffer.toString()
                 }
-                buffer.toString()
             }
             if (rawJson.isBlank()) throw IllegalStateException("Empty analysis JSON")
             val json = JSONObject(rawJson)

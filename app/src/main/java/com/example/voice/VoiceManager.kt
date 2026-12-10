@@ -2,6 +2,7 @@ package com.example.voice
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
@@ -12,16 +13,29 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import android.util.Log
 import com.example.brain.LanguageEngine
 import com.example.memory.JaniLanguage
+import com.example.security.JaniPreferencesStore
+import com.example.security.JaniVoicePreset
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
 import java.util.UUID
 
-class VoiceManager(context: Context) {
+data class DeviceVoiceOption(
+    val name: String,
+    val label: String,
+    val localeTag: String,
+    val isNetwork: Boolean
+)
+
+class VoiceManager(
+    context: Context,
+    private val preferencesStore: JaniPreferencesStore
+) {
 
     companion object {
         private const val TAG = "VoiceManager"
@@ -54,6 +68,9 @@ class VoiceManager(context: Context) {
     private val _voiceError = MutableStateFlow<String?>(null)
     val voiceError: StateFlow<String?> = _voiceError.asStateFlow()
 
+    private val _availableHindiVoices = MutableStateFlow<List<DeviceVoiceOption>>(emptyList())
+    val availableHindiVoices: StateFlow<List<DeviceVoiceOption>> = _availableHindiVoices.asStateFlow()
+
     val isSpeechRecognitionSupported: Boolean
         get() = SpeechRecognizer.isRecognitionAvailable(appContext)
 
@@ -76,7 +93,6 @@ class VoiceManager(context: Context) {
     }
 
     init {
-        // Defer TTS service binding until after the first frame commits to SurfaceFlinger.
         mainHandler.post {
             if (!isReleased) {
                 initTts()
@@ -90,6 +106,12 @@ class VoiceManager(context: Context) {
             tts = TextToSpeech(appContext) { status ->
                 val ready = status == TextToSpeech.SUCCESS
                 if (ready) {
+                    tts?.setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
                     tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                         override fun onStart(utteranceId: String?) {
                             mainHandler.post {
@@ -127,6 +149,7 @@ class VoiceManager(context: Context) {
                         }
                     })
                     isTtsReady = true
+                    refreshAvailableVoices()
                 } else {
                     isTtsReady = false
                     Log.w(TAG, "TextToSpeech initialization failed with status: $status")
@@ -134,6 +157,35 @@ class VoiceManager(context: Context) {
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to initialize TextToSpeech", e)
+        }
+    }
+
+    private fun refreshAvailableVoices() {
+        val engine = tts ?: return
+        try {
+            val allVoices = engine.voices.orEmpty()
+            val hindiVoices = allVoices
+                .filter { v ->
+                    val lang = v.locale?.language?.lowercase()
+                    lang == "hi" || lang == "ur"
+                }
+                .sortedWith(
+                    compareBy<Voice> { if (it.locale?.language?.lowercase() == "hi") 0 else 1 }
+                        .thenBy { if (it.isNetworkConnectionRequired) 1 else 0 }
+                        .thenBy { it.name }
+                )
+            _availableHindiVoices.value = hindiVoices.mapIndexed { idx, v ->
+                val langLabel = if (v.locale?.language == "ur") "Urdu" else "Hindi"
+                val mode = if (v.isNetworkConnectionRequired) "HD Network" else "Offline"
+                DeviceVoiceOption(
+                    name = v.name,
+                    label = "$langLabel Voice ${idx + 1} ($mode)",
+                    localeTag = v.locale?.toLanguageTag() ?: "hi-IN",
+                    isNetwork = v.isNetworkConnectionRequired
+                )
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to inspect TTS voices: ${e.message}")
         }
     }
 
@@ -196,7 +248,6 @@ class VoiceManager(context: Context) {
         destroyRecognizerOnly()
 
         try {
-            // Silence Android's system mic-on beep before starting recognition.
             suppressMicBeep(autoRestoreMs = BEEP_MUTE_TIMEOUT_MS)
 
             val recognizer = SpeechRecognizer.createSpeechRecognizer(appContext)
@@ -207,7 +258,6 @@ class VoiceManager(context: Context) {
                     _isListening.value = true
                     _partialTranscript.value = ""
                     consecutiveErrorCount = 0
-                    // Keep beep stream muted just long enough for the system ready chime to finish, then restore.
                     mainHandler.removeCallbacks(restoreBeepRunnable)
                     mainHandler.postDelayed(restoreBeepRunnable, BEEP_MUTE_AFTER_READY_MS)
                 }
@@ -364,7 +414,6 @@ class VoiceManager(context: Context) {
                     mutedStreamsByUs.add(stream)
                 }
             } catch (_: SecurityException) {
-                // Some OEMs restrict STREAM_SYSTEM under DND; ignore safely.
             } catch (_: Exception) {
             }
         }
@@ -407,19 +456,69 @@ class VoiceManager(context: Context) {
         }
     }
 
-    fun speak(text: String, language: JaniLanguage, speechRate: Float = 1.0f): Boolean {
+    fun previewVoicePreset(preset: JaniVoicePreset, speechRate: Float = 1.0f) {
+        preferencesStore.selectVoicePreset(preset)
+        val sample = when (preset) {
+            JaniVoicePreset.AARAV -> "Namaste! Main Aarav hoon, Jani ki calm Hindi AI voice. Aap mujhse kabhi bhi sawal pooch sakte hain."
+            JaniVoicePreset.ZOYA -> "Namaste! Main Zoya hoon, Jani ki natural Hindi aur Urdu voice. Batayein main aapki kya madad karoon?"
+            JaniVoicePreset.KABIR -> "Hello! Main Kabir hoon, Jani studio voice. Har waqt ready aapke saath!"
+            JaniVoicePreset.NOOR -> "Assalam-o-Alaikum aur Namaste, main Noor hoon. Aapki har baat yaad rakhungi."
+        }
+        speak(sample, JaniLanguage.HI, speechRate, forceHindiVoice = true)
+    }
+
+    fun previewDeviceVoice(voiceName: String, speechRate: Float = 1.0f) {
+        preferencesStore.selectDeviceVoice(voiceName)
+        speak(
+            "Namaste! Yeh Jani ki selected Hindi voice model hai.",
+            JaniLanguage.HI,
+            speechRate,
+            forceHindiVoice = true
+        )
+    }
+
+    fun speak(
+        text: String,
+        language: JaniLanguage,
+        speechRate: Float = 1.0f,
+        forceHindiVoice: Boolean = false
+    ): Boolean {
         restoreMicBeep()
         if (!isTtsReady || text.isBlank()) return false
         return try {
             val engine = tts ?: return false
-            val targetLocale = LanguageEngine.toTtsLocale(language)
-            val availability = engine.isLanguageAvailable(targetLocale)
-            if (availability >= TextToSpeech.LANG_AVAILABLE) {
-                engine.language = targetLocale
+            val preset = preferencesStore.selectedVoicePreset.value
+            val customVoiceName = preferencesStore.customTtsVoiceName.value
+
+            val targetLocale = if (forceHindiVoice) {
+                Locale("hi", "IN")
             } else {
-                engine.language = Locale.US
+                LanguageEngine.toTtsLocale(language)
             }
-            engine.setSpeechRate(speechRate.coerceIn(0.5f, 2.0f))
+            val availability = engine.isLanguageAvailable(targetLocale)
+            engine.language = if (availability >= TextToSpeech.LANG_AVAILABLE) targetLocale else Locale.US
+
+            // Select matching Android voice for Hindi/Urdu/Desi presets when available on device.
+            val voices = engine.voices.orEmpty()
+            val chosenVoice: Voice? = if (!customVoiceName.isNullOrBlank()) {
+                voices.firstOrNull { it.name == customVoiceName }
+            } else if (forceHindiVoice || language == JaniLanguage.HI || language == JaniLanguage.UR) {
+                val hindiList = voices
+                    .filter { it.locale?.language?.lowercase() == "hi" }
+                    .sortedBy { it.name }
+                if (hindiList.isNotEmpty()) {
+                    hindiList[preset.preferredSlotIndex % hindiList.size]
+                } else null
+            } else null
+
+            if (chosenVoice != null) {
+                engine.voice = chosenVoice
+            }
+
+            engine.setPitch(preset.pitch)
+            val effectiveRate = (speechRate * preset.rateMultiplier).coerceIn(0.5f, 2.0f)
+            engine.setSpeechRate(effectiveRate)
+
             val result = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, UUID.randomUUID().toString())
             if (result == TextToSpeech.SUCCESS) {
                 _isSpeaking.value = true

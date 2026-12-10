@@ -2,12 +2,15 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,7 +33,9 @@ import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Hearing
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
@@ -83,6 +88,7 @@ import com.example.ui.theme.HoloViolet
 import com.example.ui.theme.HoloVoid
 import com.example.viewmodel.JaniViewModel
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CoreScreen(
     viewModel: JaniViewModel,
@@ -104,6 +110,10 @@ fun CoreScreen(
     val partialTranscript by viewModel.voiceManager.partialTranscript.collectAsStateWithLifecycle()
     val voiceError by viewModel.voiceManager.voiceError.collectAsStateWithLifecycle()
 
+    val alwaysOnEnabled by viewModel.alwaysOnEnabled.collectAsStateWithLifecycle()
+    val selectedVoicePreset by viewModel.selectedVoicePreset.collectAsStateWithLifecycle()
+    val freeApiKey by viewModel.freeGeminiApiKey.collectAsStateWithLifecycle()
+
     val profile = (profileState as? UiState.Success)?.data ?: UserProfileSettings()
     val selectedLanguage = JaniLanguage.fromCode(profile.preferredLanguage)
 
@@ -117,6 +127,18 @@ fun CoreScreen(
             viewModel.startVoiceCapture()
         } else {
             commandFeedback = "Microphone permission denied. Type below or grant mic permission in Settings."
+        }
+    }
+
+    val alwaysOnPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val micGranted = results[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (micGranted) {
+            viewModel.enableAlwaysOnMode(context)
+        } else {
+            commandFeedback = "Microphone permission is required for Screen-Off Always-On listening."
         }
     }
 
@@ -177,7 +199,7 @@ fun CoreScreen(
                             }
                         )
                         Text(
-                            text = "JANI AI • v1.0",
+                            text = "JANI AI",
                             style = MaterialTheme.typography.titleLarge,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -229,6 +251,91 @@ fun CoreScreen(
                     selectedLanguage = selectedLanguage,
                     onSelectLanguage = { viewModel.updateLanguage(it) }
                 )
+
+                Spacer(modifier = Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AssistChip(
+                        onClick = {
+                            if (alwaysOnEnabled) {
+                                viewModel.disableAlwaysOnMode(context)
+                            } else {
+                                val hasMic = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.RECORD_AUDIO
+                                ) == PackageManager.PERMISSION_GRANTED
+                                val needsNotif = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.POST_NOTIFICATIONS
+                                    ) != PackageManager.PERMISSION_GRANTED
+                                if (hasMic && !needsNotif) {
+                                    viewModel.enableAlwaysOnMode(context)
+                                } else {
+                                    val perms = buildList {
+                                        if (!hasMic) add(Manifest.permission.RECORD_AUDIO)
+                                        if (needsNotif) add(Manifest.permission.POST_NOTIFICATIONS)
+                                    }.toTypedArray()
+                                    alwaysOnPermissionLauncher.launch(perms)
+                                }
+                            }
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Filled.Hearing,
+                                contentDescription = null,
+                                tint = if (alwaysOnEnabled) HoloMint else HoloCyan,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = if (alwaysOnEnabled) "Screen-Off Mic: ON" else "Screen-Off Always-On",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        },
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = if (alwaysOnEnabled) HoloMint.copy(alpha = 0.16f) else HoloVoid.copy(alpha = 0.55f),
+                            labelColor = if (alwaysOnEnabled) HoloMint else MaterialTheme.colorScheme.onSurface
+                        ),
+                        border = AssistChipDefaults.assistChipBorder(
+                            enabled = true,
+                            borderColor = if (alwaysOnEnabled) HoloMint else HoloBorder
+                        ),
+                        modifier = Modifier.testTag("core_always_on_chip")
+                    )
+
+                    AssistChip(
+                        onClick = { viewModel.previewVoicePreset(selectedVoicePreset) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Filled.RecordVoiceOver,
+                                contentDescription = null,
+                                tint = HoloCyan,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = {
+                            val shortVoice = selectedVoicePreset.displayName.substringBefore(" (")
+                            val modeTag = if (freeApiKey.isNotBlank()) "Free Key" else "Cloud AI"
+                            Text(
+                                text = "$shortVoice • $modeTag",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        },
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = HoloVoid.copy(alpha = 0.45f),
+                            labelColor = HoloCyan
+                        ),
+                        border = AssistChipDefaults.assistChipBorder(
+                            enabled = true,
+                            borderColor = HoloBorder
+                        ),
+                        modifier = Modifier.testTag("core_voice_badge_chip")
+                    )
+                }
             }
         }
 
@@ -345,7 +452,7 @@ fun CoreScreen(
                 FilledIconButton(
                     onClick = {
                         when {
-                            isContinuousListening || isListening -> viewModel.stopVoiceCapture()
+                            isContinuousListening || isListening -> viewModel.stopVoiceCapture(context)
                             isSpeaking -> viewModel.stopSpeaking()
                             else -> {
                                 val hasMic = ContextCompat.checkSelfPermission(

@@ -2,8 +2,10 @@ package com.example.features
 
 import android.graphics.Bitmap
 import android.util.Log
+import com.example.brain.DirectGeminiApiClient
 import com.example.brain.LanguageEngine
 import com.example.memory.JaniLanguage
+import com.example.security.JaniPreferencesStore
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -24,7 +26,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withTimeout
 
-class ImageAiService {
+class ImageAiService(
+    private val preferencesStore: JaniPreferencesStore,
+    private val directApiClient: DirectGeminiApiClient
+) {
 
     companion object {
         private const val TAG = "ImageAiService"
@@ -146,6 +151,14 @@ class ImageAiService {
             Analyze the provided image carefully and answer the user's question accurately.
             User question: ${question.ifBlank { "Describe what is visible in this image." }}
         """.trimIndent()
+
+        val customApiKey = preferencesStore.getFreeGeminiApiKey()
+        if (customApiKey.isNotBlank()) {
+            directApiClient.streamVisionAnalysis(customApiKey, bitmap, prompt).collect { partial ->
+                emit(partial)
+            }
+            return@flow
+        }
 
         try {
             val result = runVisionWithFallback { model ->

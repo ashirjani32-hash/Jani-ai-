@@ -28,12 +28,17 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -53,58 +58,66 @@ fun HolographicBackground(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
-    Box(modifier = modifier.fillMaxSize()) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            drawRect(
-                brush = Brush.verticalGradient(
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val bgBrush = Brush.verticalGradient(
                     colors = listOf(HoloVoid, HoloObsidian, HoloVoid)
                 )
-            )
-
-            // Subtle ambient neural glow in top-right and bottom-left
-            drawCircle(
-                brush = Brush.radialGradient(
+                val cyanCenter = Offset(size.width * 0.85f, size.height * 0.14f)
+                val cyanRadius = size.maxDimension * 0.5f
+                val cyanGlow = Brush.radialGradient(
                     colors = listOf(HoloCyan.copy(alpha = 0.11f), Color.Transparent),
-                    center = Offset(size.width * 0.85f, size.height * 0.14f),
-                    radius = size.maxDimension * 0.5f
-                ),
-                center = Offset(size.width * 0.85f, size.height * 0.14f),
-                radius = size.maxDimension * 0.5f
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
+                    center = cyanCenter,
+                    radius = cyanRadius
+                )
+                val violetCenter = Offset(size.width * 0.15f, size.height * 0.82f)
+                val violetRadius = size.maxDimension * 0.55f
+                val violetGlow = Brush.radialGradient(
                     colors = listOf(HoloViolet.copy(alpha = 0.12f), Color.Transparent),
-                    center = Offset(size.width * 0.15f, size.height * 0.82f),
-                    radius = size.maxDimension * 0.55f
-                ),
-                center = Offset(size.width * 0.15f, size.height * 0.82f),
-                radius = size.maxDimension * 0.55f
-            )
+                    center = violetCenter,
+                    radius = violetRadius
+                )
 
-            // Precision HUD grid lines
-            val stepPx = 44.dp.toPx()
-            val gridColor = HoloCyan.copy(alpha = 0.045f)
-            var x = 0f
-            while (x <= size.width) {
-                drawLine(
-                    color = gridColor,
-                    start = Offset(x, 0f),
-                    end = Offset(x, size.height),
-                    strokeWidth = 1f
-                )
-                x += stepPx
+                val stepPx = 44.dp.toPx()
+                val gridColor = HoloCyan.copy(alpha = 0.045f)
+                val gridPath = Path().apply {
+                    var x = 0f
+                    while (x <= size.width) {
+                        moveTo(x, 0f)
+                        lineTo(x, size.height)
+                        x += stepPx
+                    }
+                    var y = 0f
+                    while (y <= size.height) {
+                        moveTo(0f, y)
+                        lineTo(size.width, y)
+                        y += stepPx
+                    }
+                }
+                val gridStroke = Stroke(width = 1f)
+
+                onDrawBehind {
+                    drawRect(brush = bgBrush)
+                    drawCircle(
+                        brush = cyanGlow,
+                        center = cyanCenter,
+                        radius = cyanRadius
+                    )
+                    drawCircle(
+                        brush = violetGlow,
+                        center = violetCenter,
+                        radius = violetRadius
+                    )
+                    drawPath(
+                        path = gridPath,
+                        color = gridColor,
+                        style = gridStroke
+                    )
+                }
             }
-            var y = 0f
-            while (y <= size.height) {
-                drawLine(
-                    color = gridColor,
-                    start = Offset(0f, y),
-                    end = Offset(size.width, y),
-                    strokeWidth = 1f
-                )
-                y += stepPx
-            }
-        }
+    ) {
         content()
     }
 }
@@ -119,7 +132,7 @@ fun HolographicOrb(
     size: Dp = 84.dp
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "orb_transition")
-    val rotationAngle by infiniteTransition.animateFloat(
+    val rotationAngleState = infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
@@ -128,7 +141,7 @@ fun HolographicOrb(
         ),
         label = "orb_rotation"
     )
-    val idlePulse by infiniteTransition.animateFloat(
+    val idlePulseState = infiniteTransition.animateFloat(
         initialValue = 0.88f,
         targetValue = 1.06f,
         animationSpec = infiniteRepeatable(
@@ -138,7 +151,7 @@ fun HolographicOrb(
         label = "orb_pulse"
     )
 
-    val smoothedAudio by animateFloatAsState(
+    val smoothedAudioState = animateFloatAsState(
         targetValue = if (isListening) audioLevel.coerceIn(0f, 1f) else if (isSpeaking) 0.55f else 0f,
         animationSpec = spring(),
         label = "orb_audio"
@@ -151,79 +164,103 @@ fun HolographicOrb(
         else -> HoloCyan
     }
 
-    Canvas(modifier = modifier.size(size)) {
-        val center = Offset(this.size.width / 2f, this.size.height / 2f)
-        val baseRadius = this.size.minDimension * 0.42f
-        val dynamicBoost = 1f + smoothedAudio * 0.22f
-        val coreRadius = baseRadius * 0.52f * idlePulse * dynamicBoost
+    Box(
+        modifier = modifier
+            .size(size)
+            .drawWithCache {
+                val center = Offset(this.size.width / 2f, this.size.height / 2f)
+                val baseRadius = this.size.minDimension * 0.42f
+                val haloRadius = baseRadius * 1.25f
+                val haloBrush = Brush.radialGradient(
+                    colors = listOf(activeColor.copy(alpha = 0.34f), Color.Transparent),
+                    center = center,
+                    radius = haloRadius
+                )
+                val dashStroke = Stroke(
+                    width = 1.6.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), phase = 0f)
+                )
+                val outerArcTopLeft = Offset(center.x - baseRadius * 0.8f, center.y - baseRadius * 0.8f)
+                val outerArcSize = Size(baseRadius * 1.6f, baseRadius * 1.6f)
+                val outerArcStroke = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round)
 
-        // Outer ambient halo
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(activeColor.copy(alpha = 0.34f), Color.Transparent),
-                center = center,
-                radius = baseRadius * 1.25f
-            ),
-            center = center,
-            radius = baseRadius * 1.25f
-        )
+                val innerArcTopLeft = Offset(center.x - baseRadius * 0.66f, center.y - baseRadius * 0.66f)
+                val innerArcSize = Size(baseRadius * 1.32f, baseRadius * 1.32f)
+                val innerArcStroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
 
-        // Outer dashed orbital ring
-        drawCircle(
-            color = activeColor.copy(alpha = 0.55f),
-            radius = baseRadius * 0.96f,
-            center = center,
-            style = Stroke(
-                width = 1.6.dp.toPx(),
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), phase = rotationAngle * 0.4f)
-            )
-        )
+                val baseCoreRadius = baseRadius * 0.52f
+                val coreBrush = Brush.radialGradient(
+                    colors = listOf(Color.White, activeColor, HoloViolet.copy(alpha = 0.8f)),
+                    center = center,
+                    radius = baseCoreRadius
+                )
+                val nodeRadius = 2.8.dp.toPx()
+                val ringRadius = baseRadius * 0.96f
+                val outerArcColor = HoloViolet.copy(alpha = 0.85f)
+                val ringColor = activeColor.copy(alpha = 0.55f)
 
-        // Rotating sweeping arc
-        drawArc(
-            color = HoloViolet.copy(alpha = 0.85f),
-            startAngle = rotationAngle,
-            sweepAngle = 110f,
-            useCenter = false,
-            topLeft = Offset(center.x - baseRadius * 0.8f, center.y - baseRadius * 0.8f),
-            size = androidx.compose.ui.geometry.Size(baseRadius * 1.6f, baseRadius * 1.6f),
-            style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round)
-        )
+                onDrawBehind {
+                    val rotationAngle = rotationAngleState.value
+                    val idlePulse = idlePulseState.value
+                    val smoothedAudio = smoothedAudioState.value
+                    val coreScale = idlePulse * (1f + smoothedAudio * 0.22f)
 
-        // Counter-rotating cyan arc
-        drawArc(
-            color = activeColor,
-            startAngle = -rotationAngle * 1.3f,
-            sweepAngle = 85f,
-            useCenter = false,
-            topLeft = Offset(center.x - baseRadius * 0.66f, center.y - baseRadius * 0.66f),
-            size = androidx.compose.ui.geometry.Size(baseRadius * 1.32f, baseRadius * 1.32f),
-            style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
-        )
+                    drawCircle(
+                        brush = haloBrush,
+                        center = center,
+                        radius = haloRadius
+                    )
 
-        // Glowing core sphere
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(Color.White, activeColor, HoloViolet.copy(alpha = 0.8f)),
-                center = center,
-                radius = coreRadius
-            ),
-            radius = coreRadius,
-            center = center
-        )
+                    rotate(degrees = rotationAngle * 0.35f, pivot = center) {
+                        drawCircle(
+                            color = ringColor,
+                            radius = ringRadius,
+                            center = center,
+                            style = dashStroke
+                        )
+                    }
 
-        // Satellite node on outer ring
-        val rad = Math.toRadians(rotationAngle.toDouble())
-        val nodeOffset = Offset(
-            x = center.x + (baseRadius * 0.96f * cos(rad)).toFloat(),
-            y = center.y + (baseRadius * 0.96f * sin(rad)).toFloat()
-        )
-        drawCircle(
-            color = Color.White,
-            radius = 2.8.dp.toPx(),
-            center = nodeOffset
-        )
-    }
+                    drawArc(
+                        color = outerArcColor,
+                        startAngle = rotationAngle,
+                        sweepAngle = 110f,
+                        useCenter = false,
+                        topLeft = outerArcTopLeft,
+                        size = outerArcSize,
+                        style = outerArcStroke
+                    )
+
+                    drawArc(
+                        color = activeColor,
+                        startAngle = -rotationAngle * 1.3f,
+                        sweepAngle = 85f,
+                        useCenter = false,
+                        topLeft = innerArcTopLeft,
+                        size = innerArcSize,
+                        style = innerArcStroke
+                    )
+
+                    scale(scale = coreScale, pivot = center) {
+                        drawCircle(
+                            brush = coreBrush,
+                            radius = baseCoreRadius,
+                            center = center
+                        )
+                    }
+
+                    val rad = Math.toRadians(rotationAngle.toDouble())
+                    val nodeOffset = Offset(
+                        x = center.x + (ringRadius * cos(rad)).toFloat(),
+                        y = center.y + (ringRadius * sin(rad)).toFloat()
+                    )
+                    drawCircle(
+                        color = Color.White,
+                        radius = nodeRadius,
+                        center = nodeOffset
+                    )
+                }
+            }
+    )
 }
 
 @Composable

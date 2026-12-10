@@ -35,6 +35,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -70,6 +71,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.delay
 
 const val ROUTE_CORE = "core"
 const val ROUTE_MEMORY = "memory"
@@ -107,6 +109,8 @@ fun AppNavigation() {
     }
 
     LaunchedEffect(Unit) {
+        withFrameNanos { }
+        delay(300)
         if (Firebase.auth.currentUser == null) {
             attemptAutoSignIn(
                 context = context,

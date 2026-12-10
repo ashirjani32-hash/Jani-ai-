@@ -121,11 +121,17 @@ fun CoreScreen(
 
     val listState = rememberLazyListState()
     val messages = (messagesState as? UiState.Success)?.data.orEmpty()
+    var hasScrolledInitially by remember { mutableStateOf(false) }
 
     LaunchedEffect(messages.size, streamingReply) {
         val total = messages.size + if (streamingReply.isNotEmpty() || isThinking) 1 else 0
         if (total > 0) {
-            listState.animateScrollToItem(total - 1)
+            if (!hasScrolledInitially) {
+                listState.scrollToItem(total - 1)
+                hasScrolledInitially = true
+            } else {
+                listState.animateScrollToItem(total - 1)
+            }
         }
     }
 

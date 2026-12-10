@@ -3,6 +3,8 @@ package com.example.voice
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -43,15 +45,23 @@ class VoiceManager(context: Context) {
     val isSpeechRecognitionSupported: Boolean
         get() = SpeechRecognizer.isRecognitionAvailable(appContext)
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var speechRecognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private var isTtsReady = false
+    private var isReleased = false
 
     init {
-        initTts()
+        // Defer TTS service binding until after the first frame commits to SurfaceFlinger.
+        mainHandler.post {
+            if (!isReleased) {
+                initTts()
+            }
+        }
     }
 
     private fun initTts() {
+        if (isReleased || tts != null) return
         try {
             tts = TextToSpeech(appContext) { status ->
                 isTtsReady = status == TextToSpeech.SUCCESS
@@ -219,6 +229,8 @@ class VoiceManager(context: Context) {
     }
 
     fun release() {
+        isReleased = true
+        mainHandler.removeCallbacksAndMessages(null)
         stopListening()
         stopSpeaking()
         try {

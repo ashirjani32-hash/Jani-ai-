@@ -97,6 +97,7 @@ fun CoreScreen(
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
     val activeCommand by viewModel.activeCommand.collectAsStateWithLifecycle()
 
+    val isContinuousListening by viewModel.voiceManager.isContinuousListening.collectAsStateWithLifecycle()
     val isListening by viewModel.voiceManager.isListening.collectAsStateWithLifecycle()
     val isSpeaking by viewModel.voiceManager.isSpeaking.collectAsStateWithLifecycle()
     val audioLevel by viewModel.voiceManager.audioLevel.collectAsStateWithLifecycle()
@@ -143,7 +144,7 @@ fun CoreScreen(
     ) {
         // Neural Core HUD Header Card
         HoloGlassCard(
-            borderColor = if (isListening) HoloMint else if (isThinking) HoloViolet else HoloBorderGlow,
+            borderColor = if (isListening || isContinuousListening) HoloMint else if (isThinking) HoloViolet else HoloBorderGlow,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(14.dp)) {
@@ -152,7 +153,7 @@ fun CoreScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     HolographicOrb(
-                        isListening = isListening,
+                        isListening = isListening || (isContinuousListening && !isThinking && !isSpeaking),
                         isThinking = isThinking,
                         isSpeaking = isSpeaking,
                         audioLevel = audioLevel,
@@ -165,11 +166,12 @@ fun CoreScreen(
                                 isListening -> stringResource(R.string.core_status_listening)
                                 isThinking -> stringResource(R.string.core_status_thinking)
                                 isSpeaking -> stringResource(R.string.core_status_speaking)
+                                isContinuousListening -> stringResource(R.string.core_status_handsfree)
                                 else -> stringResource(R.string.core_status_ready)
                             },
                             style = MaterialTheme.typography.labelMedium,
                             color = when {
-                                isListening -> HoloMint
+                                isListening || isContinuousListening -> HoloMint
                                 isThinking -> HoloViolet
                                 else -> HoloCyan
                             }
@@ -339,11 +341,12 @@ fun CoreScreen(
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val isVoiceActive = isContinuousListening || isListening || isSpeaking
                 FilledIconButton(
                     onClick = {
                         when {
+                            isContinuousListening || isListening -> viewModel.stopVoiceCapture()
                             isSpeaking -> viewModel.stopSpeaking()
-                            isListening -> viewModel.stopVoiceCapture()
                             else -> {
                                 val hasMic = ContextCompat.checkSelfPermission(
                                     context,
@@ -360,7 +363,7 @@ fun CoreScreen(
                     shape = CircleShape,
                     colors = IconButtonDefaults.filledIconButtonColors(
                         containerColor = when {
-                            isListening -> HoloMint
+                            isListening || isContinuousListening -> HoloMint
                             isSpeaking -> HoloViolet
                             else -> HoloCyan
                         },
@@ -371,8 +374,8 @@ fun CoreScreen(
                         .testTag("voice_mic_button")
                 ) {
                     Icon(
-                        imageVector = if (isListening || isSpeaking) Icons.Filled.Stop else Icons.Filled.Mic,
-                        contentDescription = if (isListening) {
+                        imageVector = if (isVoiceActive) Icons.Filled.Stop else Icons.Filled.Mic,
+                        contentDescription = if (isVoiceActive) {
                             stringResource(R.string.core_stop_mic_cd)
                         } else {
                             stringResource(R.string.core_mic_cd)

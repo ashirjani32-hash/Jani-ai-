@@ -10,7 +10,8 @@
     <string name="auth_sign_in_cta">Sign in with Google</string>
     <string name="auth_security_note">End-to-end Firebase App Check &amp; private per-user Firestore memory vault.</string>
     <string name="core_status_ready">NEURAL CORE ONLINE</string>
-    <string name="core_status_listening">LISTENING…</string>
+    <string name="core_status_listening">ALWAYS LISTENING…</string>
+    <string name="core_status_handsfree">HANDS-FREE ACTIVE</string>
     <string name="core_status_thinking">SYNTHESIZING…</string>
     <string name="core_status_speaking">SPEAKING…</string>
     <string name="core_input_hint">Ask Jani in English, Urdu, or Hindi…</string>

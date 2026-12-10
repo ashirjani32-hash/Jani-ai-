@@ -134,9 +134,11 @@ class JaniViewModel(
         _activeCommand.value = null
         _isThinking.value = true
         _streamingReply.value = ""
+        voiceManager.pauseForAssistantTurn()
         voiceManager.stopSpeaking()
 
         viewModelScope.launch {
+            var ttsStarted = false
             try {
                 val detectedQuickLang = LanguageEngine.detectLanguage(text, preferredLang)
                 val saveUserMsg = repository.addMessage(
@@ -205,7 +207,7 @@ class JaniViewModel(
                     }
 
                     if (profile.autoSpeak) {
-                        voiceManager.speak(
+                        ttsStarted = voiceManager.speak(
                             text = finalReply,
                             language = analysis.detectedLanguage,
                             speechRate = profile.speechRate.toFloat()
@@ -220,24 +222,25 @@ class JaniViewModel(
             } finally {
                 _isThinking.value = false
                 _streamingReply.value = ""
+                voiceManager.markAssistantTurnFinished(waitingForTts = ttsStarted)
             }
         }
     }
 
     fun startVoiceCapture() {
-        val profile = currentProfile()
-        val preferred = JaniLanguage.fromCode(profile.preferredLanguage)
-        voiceManager.startListening(preferred) { transcript ->
-            sendMessage(transcript)
-        }
+        voiceManager.startContinuousListening(
+            languageProvider = { JaniLanguage.fromCode(currentProfile().preferredLanguage) },
+            onFinalResult = { transcript -> sendMessage(transcript) }
+        )
     }
 
     fun stopVoiceCapture() {
-        voiceManager.stopListening()
+        voiceManager.stopContinuousListening()
     }
 
     fun stopSpeaking() {
         voiceManager.stopSpeaking()
+        voiceManager.markAssistantTurnFinished(waitingForTts = false)
     }
 
     fun saveManualMemory(

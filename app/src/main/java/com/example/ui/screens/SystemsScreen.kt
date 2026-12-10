@@ -262,7 +262,7 @@ fun SystemsScreen(
                 )
                 CapabilityRow(
                     supported = true,
-                    text = "Gemini 3.8 Flash multilingual chat (English, Urdu, Hindi)"
+                    text = "Gemini 4 Hydrogen multilingual chat (English, Urdu, Hindi)"
                 )
                 CapabilityRow(
                     supported = true,

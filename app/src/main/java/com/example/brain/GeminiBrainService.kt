@@ -6,12 +6,20 @@ import com.example.memory.JaniLanguage
 import com.example.memory.MemoryCategory
 import com.example.memory.MemoryEntry
 import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withTimeout
@@ -31,8 +39,24 @@ class GeminiBrainService {
 
     companion object {
         private const val TAG = "GeminiBrainService"
-        private const val CHAT_TIMEOUT_MS = 60_000L
-        private const val ANALYSIS_TIMEOUT_MS = 30_000L
+        private const val PRIMARY_MODEL = "gemini-4-hydrogen"
+        private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
+        private const val PRIMARY_TIMEOUT_MS = 25_000L
+        private const val FALLBACK_TIMEOUT_MS = 35_000L
+
+        private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
+        private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
+        private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
+            "unavailable",
+            "overloaded",
+            "high demand",
+            "resource exhausted",
+            "resource_exhausted",
+            "quota",
+            "rate limit",
+            "too many requests",
+            "deadline exceeded"
+        )
     }
 
     private val analysisSchema = Schema.obj(
@@ -64,24 +88,81 @@ class GeminiBrainService {
         )
     )
 
-    private val chatModel by lazy {
+    private fun createChatModel(modelName: String, level: ThinkingLevel): GenerativeModel =
         Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
+            modelName = modelName,
             generationConfig = generationConfig {
                 temperature = 0.7f
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = level
+                }
             }
         )
-    }
 
-    private val analyzerModel by lazy {
+    private fun createAnalyzerModel(modelName: String, level: ThinkingLevel): GenerativeModel =
         Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
+            modelName = modelName,
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = analysisSchema
+                maxOutputTokens = 4096
                 temperature = 0.1f
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = level
+                }
             }
         )
+
+    private val primaryChatModel by lazy {
+        createChatModel(PRIMARY_MODEL, ThinkingLevel.LOW)
+    }
+
+    private val fallbackChatModel by lazy {
+        createChatModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL)
+    }
+
+    private val primaryAnalyzerModel by lazy {
+        createAnalyzerModel(PRIMARY_MODEL, ThinkingLevel.LOW)
+    }
+
+    private val fallbackAnalyzerModel by lazy {
+        createAnalyzerModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL)
+    }
+
+    private fun isTransientAiFailure(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) {
+            return true
+        }
+        if (e is ServerException) {
+            val message = e.message.orEmpty().lowercase()
+            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
+                return false
+            }
+            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
+                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
+        }
+        return false
+    }
+
+    private suspend fun <T> runWithFallback(
+        primary: GenerativeModel,
+        fallback: GenerativeModel,
+        block: suspend (GenerativeModel) -> T
+    ): T {
+        try {
+            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isTransientAiFailure(e)) {
+                throw e
+            }
+            Log.w(TAG, "Primary model hit transient error; falling back", e)
+        }
+        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
     }
 
     fun streamAssistantReply(
@@ -123,23 +204,24 @@ class GeminiBrainService {
         }
 
         try {
-            withTimeout(CHAT_TIMEOUT_MS) {
-                val chat = chatModel.startChat(history = historyContents)
+            val finalReply = runWithFallback(primaryChatModel, fallbackChatModel) { model ->
+                val chat = model.startChat(history = historyContents)
                 val fullText = StringBuilder()
                 chat.sendMessageStream(promptContent).collect { chunk ->
-                    val piece = chunk.text.orEmpty()
-                    if (piece.isNotEmpty()) {
+                    val piece = chunk.text
+                    if (!piece.isNullOrEmpty()) {
                         fullText.append(piece)
                         emit(fullText.toString())
                     }
                 }
-                if (fullText.isBlank()) {
-                    throw IllegalStateException("Jani returned an empty response.")
-                }
+                fullText.toString()
+            }
+            if (finalReply.isBlank()) {
+                throw IllegalStateException("Jani returned an empty response.")
             }
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "Chat generation timed out", e)
-            throw IllegalStateException("Response timed out after 60 seconds. Please try again.", e)
+            throw IllegalStateException("Response timed out. Please check your connection and try again.", e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -169,10 +251,14 @@ class GeminiBrainService {
                    - NONE (commandArg = "")
             """.trimIndent()
 
-            val response = withTimeout(ANALYSIS_TIMEOUT_MS) {
-                analyzerModel.generateContent(prompt)
+            val rawJson = runWithFallback(primaryAnalyzerModel, fallbackAnalyzerModel) { model ->
+                val buffer = StringBuilder()
+                model.generateContentStream(prompt).collect { chunk ->
+                    buffer.append(chunk.text.orEmpty())
+                }
+                buffer.toString()
             }
-            val rawJson = response.text ?: throw IllegalStateException("Empty analysis JSON")
+            if (rawJson.isBlank()) throw IllegalStateException("Empty analysis JSON")
             val json = JSONObject(rawJson)
 
             val lang = JaniLanguage.fromCode(json.optString("detectedLanguage", fallbackLang.name))

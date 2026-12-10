@@ -121,7 +121,7 @@ fun VisionLabScreen(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "Powered by Gemini Nano Banana 2.1 & Gemini 3.8 Flash",
+                    text = "Powered by Gemini Nano Banana 2.1 & Gemini 4 Hydrogen",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
